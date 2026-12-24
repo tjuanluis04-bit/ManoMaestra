@@ -1,0 +1,69 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      # Sirve igual si subiste los archivos sueltos o solo el ZIP del proyecto.
+      - name: Preparar el proyecto
+        id: proyecto
+        run: |
+          if [ -f settings.gradle.kts ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          zip=$(for f in *.zip; do
+                  [ -f "$f" ] && echo "$(git log -1 --format=%ct -- "$f") $f"
+                done | sort -rn | head -n 1 | cut -d' ' -f2-)
+          if [ -z "$zip" ]; then
+            echo "::error::No encuentro settings.gradle.kts ni un archivo .zip en el repositorio."
+            exit 1
+          fi
+          echo "Descomprimiendo $zip"
+          unzip -q "$zip" -d desde_zip
+          found=$(find desde_zip -maxdepth 3 -name settings.gradle.kts | head -n 1)
+          if [ -z "$found" ]; then
+            echo "::error::El archivo $zip no contiene el proyecto."
+            exit 1
+          fi
+          echo "dir=$(dirname "$found")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Compilar
+        working-directory: ${{ steps.proyecto.outputs.dir }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease -PbuildNumber=${{ github.run_number }} --stacktrace
+
+      - name: Recoger el APK
+        run: cp "${{ steps.proyecto.outputs.dir }}"/app/build/outputs/apk/release/app-release.apk ManoMaestra.apk
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ManoMaestra-apk
+          path: ManoMaestra.apk
+
+      - name: Publicar en Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v1.0.${{ github.run_number }}"
+          gh release create "$tag" ManoMaestra.apk --title "ManoMaestra $tag" --notes "APK compilado automáticamente." \
+            || gh release upload "$tag" ManoMaestra.apk --clobber
